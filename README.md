@@ -62,6 +62,8 @@ dsh plugin --profile desktop add <本仓库绝对路径>
 工具：`cover_doctor`、`cover_setup`、`cover_plan`、`cover_status`、`cover_separate`、`cover_shift`、`cover_convert`、`cover_mix`、`cover_verify`。
 `cover_setup` 是自动发现与选音色的入口；`cover_shift` 只在非八度 key 时使用；`cover_verify` 只做技术检查，听审单独记录。
 
+`cover_verify` 的真峰值采用 4 倍多相 FIR 过采样估计，分块时保留相邻采样的滤波上下文。采样峰值低于 −1 dBFS 仍可能出现真峰值超限。静音的响度和无定义的立体声相关度写作 JSON `null`，无有效响度时会返回 WARN。该估计未做标准仪表认证，不能用来判断唱腔、高音音色或底噪。
+
 baseline：**kim → karaoke → 只换主唱 → 保留原和声 → standard 混音 → 单次母带归一化/限制 → 技术验收 → 用户试听**。
 
 先从有权使用的原始录音裁同一时间段，例如 55–80 秒，44.1 kHz 双声道浮点 WAV，不预降增益，命名为 `pilot.wav`。以下 `C:/AudioWork/run-001` 是新建目录示例：
@@ -86,6 +88,7 @@ npm run test:setup              # 8 项：8 脚本齐全 + cover_setup + 按名�
 npm run test:contract           # 28 项：工具定义/输出契约 + 核心工具 dry-run（自造夹具）
 python -B test/adapter-cpu.py   # 6 项
 python -B test/long-audio-cpu.py # 6 项
+python -B test/verify-cpu.py    # 采样间峰值、分块边界和静音，另需 pyloudnorm
 python -B test/mix-cpu.py --mix-dir runtime   # 3 项，用随包混音实现
 npm run test:package            # 打包边界：8 脚本 + 清单，无权重/音频
 node scripts/verify-materials.mjs --root D:\AI-Song --voice 祥子

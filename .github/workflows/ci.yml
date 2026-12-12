@@ -21,3 +21,8 @@ jobs:
       - run: node test/workflow.mjs
       - run: node test/setup.mjs
       - run: npm run test:package
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy scipy soundfile pyloudnorm
+      - run: python test/verify-cpu.py

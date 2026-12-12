@@ -17,7 +17,7 @@ import os
 import numpy as np
 import pyloudnorm as pyln
 import soundfile as sf
-from scipy.signal import welch
+from scipy.signal import firwin, resample_poly, welch
 
 BANDS = [
     ("sub   20-60Hz", 20.0, 60.0),
@@ -40,28 +40,31 @@ def load(path: str):
     return y, sr
 
 
-def true_peak_db(y: np.ndarray, oversample: int = 4, block: int = 2_000_000) -> float:
-    """分块线性过采样，取真峰值近似（避免整段 4x 插值的内存峰值）。"""
-    y = np.asarray(y, dtype=np.float64)
-    if y.ndim == 1:
-        y = y[:, None]
-    n = len(y)
+def true_peak_db(y: np.ndarray, oversample: int = 4, block: int = 131072) -> float:
+    """4× 多相 FIR 真峰值估计。只在整条音频两端补零，分块处借用相邻采样。"""
+    y = np.asarray(y)
+    if y.ndim not in (1, 2) or not y.size or block < 1 or oversample < 1:
+        raise ValueError("Expected non-empty audio and positive block/oversample")
+    radius = 12
+    if oversample > 1:
+        taps = firwin(2 * radius * oversample + 1, 1 / oversample, window=("kaiser", 8.0))
     mx = 0.0
-    for s in range(0, n, block):
-        e = min(n, s + block + 1)
-        seg = y[s:e]
-        m = len(seg)
-        if m < 2:
-            break
-        idx = np.linspace(0.0, m - 1.0, m * oversample)
-        base = np.arange(m)
-        for c in range(seg.shape[1]):
-            mx = max(mx, float(np.max(np.abs(np.interp(idx, base, seg[:, c])))))
+    for s in range(0, len(y), block):
+        e = min(len(y), s + block)
+        left = max(0, s - radius)
+        seg = np.asarray(y[left:e + radius], dtype=np.float64)
+        if not np.isfinite(seg).all():
+            raise ValueError("Non-finite audio samples")
+        mx = max(mx, float(np.max(np.abs(seg))))
+        if oversample > 1:
+            up = resample_poly(seg, oversample, 1, axis=0, window=taps)
+            core = up[(s - left) * oversample:(e - left) * oversample]
+            mx = max(mx, float(np.max(np.abs(core))))
     return round(db(mx), 2)
 
 
 def band_energy(y: np.ndarray, sr: int):
-    nper = 8192
+    nper = min(8192, len(y))
     f, pxx = welch(y, fs=sr, nperseg=nper, noverlap=nper // 2, axis=0)
     p = pxx.mean(axis=1)
     total = float(p.sum()) + 1e-30
@@ -91,21 +94,24 @@ def loudness_range(y: np.ndarray, sr: int, win_s: float = 3.0,
 
 def analyze(path: str) -> dict:
     y, sr = load(path)
+    if len(y) < 0.4 * sr:
+        raise ValueError("LUFS analysis requires at least 400 ms of audio")
+    true_peak = true_peak_db(y)
     peak = float(np.max(np.abs(y)))
     rms = float(np.sqrt(np.mean(y ** 2) + 1e-12))
     lufs = float(pyln.Meter(sr).integrated_loudness(y))
     bands, f, p = band_energy(y, sr)
     centroid = round(float((f * p).sum() / (p.sum() + 1e-30)), 1)
     corr = None
-    if y.shape[1] >= 2:
+    if y.shape[1] >= 2 and np.all(np.ptp(y[:, :2], axis=0) > 0):
         corr = round(float(np.corrcoef(y[:, 0], y[:, 1])[0, 1]), 3)
     return {
         "path": os.path.basename(path),
         "seconds": round(len(y) / sr, 2),
-        "lufs": round(lufs, 2),
+        "lufs": round(lufs, 2) if np.isfinite(lufs) else None,
         "lra": loudness_range(y, sr),
         "peak_db": round(db(peak), 2),
-        "true_peak_db": true_peak_db(y),
+        "true_peak_db": true_peak,
         "rms_db": round(db(rms), 2),
         "crest_db": round(db(peak) - db(rms), 2),
         "bands_pct": bands,
@@ -157,8 +163,9 @@ def show(a: dict, ref: dict | None, target_lufs: float) -> list:
     print("-" * 66)
     print("验收判定")
     items = [
-        ("目标响度", "%.2f LUFS" % a["lufs"], "%.1f ±0.5" % target_lufs,
-         abs(a["lufs"] - target_lufs) <= 0.5),
+        ("目标响度", "n/a" if a["lufs"] is None else "%.2f LUFS" % a["lufs"],
+         "%.1f ±0.5" % target_lufs,
+         a["lufs"] is not None and abs(a["lufs"] - target_lufs) <= 0.5),
         ("真峰值上限", "%.2f dBTP" % a["true_peak_db"], "≤ -1.0",
          a["true_peak_db"] <= -1.0),
         ("动态保留(crest)", "%.2f dB" % a["crest_db"],
@@ -196,7 +203,7 @@ def main():
         with open(args.json_out, "w", encoding="utf-8") as f:
             json.dump({"target": a, "reference": ref, "checks": checks,
                        "target_lufs": args.target_lufs}, f,
-                      ensure_ascii=False, indent=2)
+                      ensure_ascii=False, indent=2, allow_nan=False)
         print("\n[saved] %s" % args.json_out)
 
 
