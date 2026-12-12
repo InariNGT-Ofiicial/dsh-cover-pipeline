@@ -198,17 +198,12 @@ def metrics(y: np.ndarray, sr: int = SR) -> dict:
 
 
 def true_peak_db(y: np.ndarray, sr: int = SR, oversample: int = 4) -> float:
-    """真峰值近似：线性过采样后取最大绝对值（BS.1770 附录 2 的精简实现）。
-    只在关键节点调用（较慢），日常 metrics() 不含此项。"""
-    y = np.asarray(y, dtype=np.float64)
-    if y.ndim == 1:
-        y = y[:, None]
-    n = len(y)
-    idx = np.linspace(0.0, n - 1.0, n * oversample)
-    base = np.arange(n)
-    tp = max(float(np.max(np.abs(np.interp(idx, base, y[:, c]))))
-             for c in range(y.shape[1]))
-    return round(db(tp), 2)
+    """沿用历史调用签名，和成品验收使用同一估计方法。"""
+    if __package__:
+        from .verify_mix import true_peak_db as estimate
+    else:
+        from verify_mix import true_peak_db as estimate
+    return estimate(y, oversample=oversample)
 
 
 def load_audio(path: str, force_stereo: bool = True) -> np.ndarray:
